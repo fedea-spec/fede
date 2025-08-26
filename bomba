@@ -1,0 +1,99 @@
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <UniversalTelegramBot.h>
+
+// ====== CONFIGURACIÓN WIFI ======
+const char* ssid = "Electronica";       //Electronica  //Estudiantes
+const char* password = "Electronica55"; //Electronica55//educar_2018
+
+// ====== CONFIGURACIÓN TELEGRAM ======
+#define BOT_TOKEN "8408091347:AAHgc4DFFbMis2kxDZt2H6Ys9xG6N1Lz1_U"
+
+// Lista de usuarios autorizados
+String usuariosAutorizados[] = {
+  "8352653005", // Usuario 1
+  "7934309204", // Usuario 2
+  "7755924834"  // Usuario 3
+};
+const int numUsuarios = sizeof(usuariosAutorizados) / sizeof(usuariosAutorizados[0]);
+
+// ====== CONFIGURACIÓN PIN BOMBA ======
+#define PIN_BOMBA 5  // GPIO 5 de la ESP32
+
+WiFiClientSecure client;
+UniversalTelegramBot bot(BOT_TOKEN, client);
+
+unsigned long lastCheck = 0;
+const int checkInterval = 1200; // cada 2 segundos
+
+// Verificar si un usuario está autorizado
+bool usuarioAutorizado(String chat_id) {
+  for (int i = 0; i < numUsuarios; i++) {
+    if (chat_id == usuariosAutorizados[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(PIN_BOMBA, OUTPUT);
+  digitalWrite(PIN_BOMBA, LOW); // bomba apagada al inicio
+
+  Serial.println("Conectando a WiFi...");
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nConectado a WiFi");
+
+  client.setInsecure(); // Desactiva verificación SSL (para pruebas)
+
+  // Mensaje de inicio a todos los usuarios autorizados
+  for (int i = 0; i < numUsuarios; i++) {
+    bot.sendMessage(usuariosAutorizados[i], "✅ ESP32 conectada. Lista para recibir comandos /activar y /desactivar.", "");
+  }
+}
+
+void loop() {
+  if (millis() - lastCheck > checkInterval) {
+    int numMensajes = bot.getUpdates(bot.last_message_received + 1);
+    while (numMensajes) {
+      manejarMensajes(numMensajes);
+      numMensajes = bot.getUpdates(bot.last_message_received + 1);
+    }
+    lastCheck = millis();
+  }
+}
+
+void manejarMensajes(int numMensajes) {
+  for (int i = 0; i < numMensajes; i++) {
+    String chat_id = String(bot.messages[i].chat_id);
+    String texto = bot.messages[i].text;
+
+    // Comprobar si el usuario está autorizado
+    if (!usuarioAutorizado(chat_id)) {
+      bot.sendMessage(chat_id, "⛔ No tienes permiso para controlar la bomba.", "");
+      continue;
+    }
+
+    if (texto == "/activar") {
+      digitalWrite(PIN_BOMBA, HIGH);
+      bot.sendMessage(chat_id, "💧 Bomba ACTIVADA", "");
+    }
+    else if (texto == "/desactivar") {
+      digitalWrite(PIN_BOMBA, LOW);
+      bot.sendMessage(chat_id, "🚫 Bomba DESACTIVADA", "");
+    }
+    else if (texto == "/estado") {
+      String estado = (digitalRead(PIN_BOMBA) == HIGH) ? "💧 Encendida" : "🚫 Apagada";
+      bot.sendMessage(chat_id, "📌 Estado actual: " + estado, "");
+    }
+    else {
+      bot.sendMessage(chat_id, "📋 Comandos disponibles:\n/activar\n/desactivar\n/estado", "");
+    }
+  }
+}
