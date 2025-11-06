@@ -1,0 +1,142 @@
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <UniversalTelegramBot.h>
+
+// ====== CONFIGURACIÓN WIFI ======
+const char* ssid = "Electronica";
+const char* password = "Electronica55";
+
+// ====== CONFIGURACIÓN TELEGRAM ======
+#define BOT_TOKEN "8408091347:AAHgc4DFFbMis2kxDZt2H6Ys9xG6N1Lz1_U"  // ⚠️ reemplaza con tu token
+
+// ====== USUARIOS AUTORIZADOS ======
+String usuariosAutorizados[] = {
+  "8352653005", // Usuario 1
+  "7934309204", // Usuario 2
+  "7755924834"  // Usuario 3
+};
+const int numUsuarios = sizeof(usuariosAutorizados) / sizeof(usuariosAutorizados[0]);
+
+// ====== CONFIGURACIÓN DE PINES ======
+#define PIN_BOMBA 5           // Salida al relé o contactor
+#define PIN_MANUAL 18         // Entrada desde el NO auxiliar del contactor (ajustable)
+
+WiFiClientSecure client;
+UniversalTelegramBot bot(BOT_TOKEN, client);
+
+unsigned long lastCheck = 0;
+const int checkInterval = 1000; // cada 1 segundos
+
+bool estadoBomba = false;      // Estado lógico actual
+bool estadoManualPrevio = false; // Para detectar cambios del contacto manual
+
+// ====== FUNCIONES ======
+
+// Verifica si el usuario está autorizado
+bool usuarioAutorizado(String chat_id) {
+  for (int i = 0; i < numUsuarios; i++) {
+    if (chat_id == usuariosAutorizados[i]) return true;
+  }
+  return false;
+}
+
+// Envía mensaje a todos los usuarios autorizados
+void enviarMensajeATodos(String texto) {
+  for (int i = 0; i < numUsuarios; i++) {
+    bot.sendMessage(usuariosAutorizados[i], texto, "");
+  }
+}
+
+// ====== SETUP ======
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(PIN_BOMBA, OUTPUT);
+  pinMode(PIN_MANUAL, INPUT_PULLUP); // el NO se cerrará a GND cuando se active
+  digitalWrite(PIN_BOMBA, LOW);
+  estadoBomba = false;
+
+  Serial.println("Conectando a WiFi...");
+  WiFi.begin(ssid, password);
+  unsigned long startAttempt = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startAttempt < 15000) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\n✅ Conectado a WiFi");
+  } else {
+    Serial.println("\n❌ No se pudo conectar a WiFi");
+  }
+
+  client.setInsecure(); // Desactiva verificación SSL (para pruebas)
+
+  // Mensaje de inicio
+  enviarMensajeATodos("✅ ESP32 conectada. Lista para recibir comandos /activar, /desactivar o detección manual.");
+}
+
+// ====== LOOP ======
+void loop() {
+  // ---- 1️⃣ Verifica mensajes de Telegram ----
+  if (millis() - lastCheck > checkInterval) {
+    int numMensajes = bot.getUpdates(bot.last_message_received + 1);
+    while (numMensajes) {
+      manejarMensajes(numMensajes);
+      numMensajes = bot.getUpdates(bot.last_message_received + 1);
+    }
+    lastCheck = millis();
+  }
+
+  // ---- 2️⃣ Verifica estado manual del contactor ----
+  bool estadoManualActual = digitalRead(PIN_MANUAL) == LOW; // cerrado = activado
+
+  // Detecta si el contactor se activó manualmente
+  if (estadoManualActual && !estadoManualPrevio) {
+    // Si la bomba no estaba encendida por Telegram, actualizar estado
+    if (!estadoBomba) {
+      estadoBomba = true;
+      enviarMensajeATodos("💧 Bomba ACTIVADA");
+    }
+  }
+
+  // Detecta si se desactivó manualmente
+  if (!estadoManualActual && estadoManualPrevio && estadoBomba) {
+    estadoBomba = false;
+    enviarMensajeATodos("🚫 Bomba DESACTIVADA ");
+  }
+
+  estadoManualPrevio = estadoManualActual;
+}
+
+// ====== FUNCIÓN PARA MANEJAR MENSAJES DE TELEGRAM ======
+void manejarMensajes(int numMensajes) {
+  for (int i = 0; i < numMensajes; i++) {
+    String chat_id = String(bot.messages[i].chat_id);
+    String texto = bot.messages[i].text;
+
+    // Verifica autorización
+    if (!usuarioAutorizado(chat_id)) {
+      bot.sendMessage(chat_id, "⛔ No tienes permiso para controlar la bomba.", "");
+      continue;
+    }
+
+    if (texto == "/activar") {
+      digitalWrite(PIN_BOMBA, HIGH);
+      estadoBomba = true;
+      bot.sendMessage(chat_id, "💧 Bomba ACTIVADA ", "");
+    }
+    else if (texto == "/desactivar") {
+      digitalWrite(PIN_BOMBA, LOW);
+      estadoBomba = false;
+      bot.sendMessage(chat_id, "🚫 Bomba DESACTIVADA ", "");
+    }
+    else if (texto == "/estado") {
+      String estado = estadoBomba ? "💧 Encendida" : "🚫 Apagada";
+      bot.sendMessage(chat_id, "📌 Estado actual: " + estado, "");
+    }
+    else {
+      bot.sendMessage(chat_id, "📋 Comandos disponibles:\n/activar\n/desactivar\n/estado", "");
+    }
+  }
+}
